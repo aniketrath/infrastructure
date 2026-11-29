@@ -1,7 +1,7 @@
 { config, lib, pkgs, ... }:
 let
   # One entry per Kubernetes Secret you want auto-applied into the cluster
-  # for ArgoCD-deployed apps to consume.
+  # for Flux-reconciled apps to consume.
   #
   # name = the Kubernetes Secret's own name (what `metadata.name` inside
   #         the decrypted YAML should be, and what shows up in `kubectl`).

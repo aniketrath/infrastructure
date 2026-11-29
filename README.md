@@ -7,13 +7,11 @@ and in CI before anything touches real hardware.
 
 ## What this actually is, and why
 
-Every machine in the fleet is defined entirely in this repo — packages,
-users, disk partitioning, secrets, and workloads (currently: k3s). A
-change gets validated two ways before it's trusted: a fast general
-config check (does it evaluate/boot at all), and a per-host disk-layout
-boot test (does THIS host's real disko/ZFS config actually partition,
-format, and boot). Only after both pass does a change get merged and,
-eventually, deployed to a real machine — one-shot, via `nixos-anywhere`.
+Every Kubernetes node is defined in this repo — operating system,
+partitioning, secrets, networking, and K3s. The separate deployment repo
+owns cluster workloads and Flux reconciliation. Configuration evaluation
+and VM/Disko tests catch different classes of problems; the disposable
+Disko image uses ext4 and does not validate a real host's ZFS layout.
 
 The stack, and why each piece is here:
 - **NixOS**, pinned to the `nixos-26.05` **stable** release (not
@@ -25,22 +23,22 @@ The stack, and why each piece is here:
 - **impermanence** — the "erase your darlings" pattern: root rolls back
   to a blank ZFS snapshot every boot; only explicitly persisted paths
   survive. Forces system state to genuinely live in this repo.
-- **ragenix** — encrypted secrets committed straight into git, decrypted
+- **agenix** — encrypted secrets committed straight into git, decrypted
   only by keys explicitly trusted per-host.
 - **nixos-facter** — scans a real machine's hardware into a report,
   instead of hand-writing `hardware-configuration.nix`.
 - **nixos-anywhere** — one command: partition, install, reboot into the
   real system, from a stock installer ISO, no custom image needed.
-- **k3s** — the actual workload orchestrator, single-node to start with
-  a clear path to adding nodes later. Chosen over Docker Swarm
-  specifically because k8s (via k3s as the lightweight on-ramp) is the
-  explicit longer-term learning goal.
+- **k3s** — the Kubernetes distribution running the deployment cluster.
+  Four nodes are defined; `midguard-01` bootstraps the cluster and the
+  other nodes join it. Nodes run workloads unless explicitly configured
+  as control-plane-only.
 
 ## Recent updates
 This branch adds a more robust install workflow and first-boot automation:
 - `scripts/provision-host.sh` now supports an install step followed by a
   `--post-deploy` step that fetches the host's SSH `ed25519` key,
-  rekeys `ragenix` secrets, and applies the final remote `nixos-rebuild`
+  rekeys `agenix` secrets, and applies the final remote `nixos-rebuild`
   switch.
 - `hosts/<name>/facter.json` is generated during install so hardware
   can be committed and used in later host evaluations.
@@ -66,7 +64,7 @@ This branch adds a more robust install workflow and first-boot automation:
 │   ├── midguard-03/
 │   ├── midguard-04/
 │   └── template/
-├── secrets/                      # ragenix/age-encrypted secrets and recipients
+├── secrets/                      # agenix/age-encrypted secrets and recipients
 ├── scripts/                      # operational helpers (provisioning, results)
 │   └── provision-host.sh
 ├── tests/                        # test fixtures and disposable helpers
@@ -98,118 +96,67 @@ anything).
 
 ## Local testing (Makefile)
 
-Fastest path — run everything at once before pushing via the `Makefile`:
+Run evaluation checks without launching QEMU:
 ```bash
-make test                # full suite: flake checks, evals, builds and boots
-make test DEBUG=1        # verbose output (prints build logs)
+make check
 ```
 
-Or run the two boot-relevant checks individually:
-
-**1. General config (packages, users, services) — does it evaluate and boot?**
+Run the full interactive local suite when a graphical session and the
+required QEMU image-builder support are available:
 ```bash
-make vm                 # builds and boots the shared vm-test image
+make test DEBUG=1
 ```
-Builds `.#vm-test`, boots it headlessly under QEMU, and prints the SSH
-command to hop in using your real key.
 
-**2. A specific host's REAL disk layout — does it partition, format, and boot?**
+**1. Shared VM smoke test**
+```bash
+make vm
+```
+Builds `.#vm-test` and opens it in a graphical QEMU window. It requires a
+local `DISPLAY` or `WAYLAND_DISPLAY`; it does not automatically verify SSH
+readiness.
+
+**2. Synthetic Disko image smoke test**
 ```bash
 make disko HOST=<hostname>
 ```
-Builds `.#<hostname>-disko-image`, boots it under software-emulated QEMU
-(works without `/dev/kvm`, so it runs on CI runners too, just slower),
-verifies success over SSH (`systemctl is-system-running --wait`) using a
-throwaway keypair in `tests/fixtures/disko-test-ssh-key[.pub]`. Pass/fail is
-based on the machine reaching a running state over SSH.
+Builds the host-named test image, which deliberately uses a single ext4
+partition rather than the host's ZFS layout, then boots it under QEMU and
+checks readiness over SSH. QEMU uses TCG for this boot, but the Disko image
+builder may require `/dev/kvm`; shared runners without KVM cannot be relied
+on to build it. This validates the test image path, not the real host's
+ZFS, impermanence, or storage layout. Those still need separate validation.
 
-**Important, current scope limitation:** the disko-test image is
-deliberately self-contained — single ext4 partition, no ZFS, no
-impermanence — NOT archer's real three-dataset ZFS layout. This is a
-deliberate pivot after hitting a real upstream bug (disko's
-`vmTools`-based image builder panicking on multi-dataset ZFS pools —
-matches nix-community/disko#461/#503). What this proves: disko's
-partitioning mechanism itself works, and the disk boots. What it does
-NOT prove: that archer's actual ZFS+impermanence design works — that
-still only gets genuinely validated by a real hardware install.
+## Secrets Management & Host Keys (`agenix`)
 
-## Secrets Management & Host Keys (`ragenix`)
+Managed via [agenix](https://github.com/ryantm/agenix) — encrypted at
+rest in `secrets/*.age`, decrypted on each node using its persistent SSH
+host identity and the repository's recipient rules.
 
-Managed via [ragenix](https://github.com/yosida95/ragenix) — encrypted at
-rest in `secrets/*.age`, decrypted on the real machine using a permanent static SSH host key.
+### 1. Adding a host recipient
 
-### 1. Generating a Static Host Key (Per Host)
-To prevent host keys from changing on every re-image, generate a dedicated static host key on your laptop and convert it to an `age` public key format:
+The provisioning flow fetches the newly installed node's SSH host public
+key. Add that key to `secrets/secrets.nix` using the recipient format already
+used by the repository, then rekey the secrets. Do not copy a host private
+key from a laptop onto the node.
 
-```bash
-mkdir -p ~/.ssh/hosts/<hostname>
-ssh-keygen -t ed25519 -N "" -C "host-<hostname>" -f ~/.ssh/hosts/<hostname>/ssh_host_ed25519_key
-nix run nixpkgs#ssh-to-age -- < ~/.ssh/hosts/<hostname>/ssh_host_ed25519_key.pub
-```
-
-### 2. Updating `secrets/secrets.nix`
-Add your laptop's `ssh-ed25519` public key and the host's `ssh-ed25519`
-public key directly to `secrets/secrets.nix`:
-
-```nix
-let
-  laptop = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICcEPHCU24dDL+IxHMU8djT199vQWvwNOt2RL1enWabl aniketrath1121@gmail.com";
-  archer = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0ZzOIWo0+cYCOzSiyQIN+39xujvV4Gv8ai5X7QpQjz root@archer";
-  allKeys = [ laptop archer ];
-in
-{
-  "usercreds_homelabadmin.age".publicKeys = allKeys;
-  "clusrercreds_k3s.age".publicKeys       = allKeys;
-}
-```
-
-If you have a static SSH host key on your laptop, extract the public key with:
-
-```bash
-ssh-keygen -y -f ~/.ssh/hosts/<hostname>/ssh_host_ed25519_key
-```
-
-Then paste the resulting `ssh-ed25519 ...` line into `secrets/secrets.nix`.
-
-### 3. Creating & Encrypting Secrets
-From the root directory, navigate to `secrets/` and use `ragenix` along with `mkpasswd` or `openssl`:
+### 2. Creating and encrypting secrets
+From the root directory, navigate to `secrets/` and use `agenix` along with `mkpasswd` or `openssl`:
 
 ```bash
 cd secrets
 
 # User password hash
 nix run nixpkgs#mkpasswd -- -m sha-512
-nix run nixpkgs#ragenix -- -e usercreds_homelabadmin.age -i ~/.ssh/id_ed25519
+nix run github:ryantm/agenix -- -e usercreds_homelabadmin.age -i ~/.ssh/id_ed25519
 
 # K3s token
 openssl rand -hex 16
-nix run nixpkgs#ragenix -- -e clusrercreds_k3s.age -i ~/.ssh/id_ed25519
+nix run github:ryantm/agenix -- -e clustercreds_k3s.age -i ~/.ssh/id_ed25519
 
-# If adding new hosts later, rekey all secrets:
-# nix run github:ryantm/agenix -- --rekey -i ~/.ssh/id_ed25519
+# After adding a host recipient, rekey all secrets:
+RULES=./secrets.nix nix run github:ryantm/agenix -- --rekey
 
 cd ..
-```
-
-### 4. Injecting Host Keys & Deploying Hardware
-1. Re-image or install NixOS on the host.
-2. Copy the static private host key onto the remote machine:
-
-```bash
-scp ~/.ssh/hosts/<hostname>/ssh_host_ed25519_key homelabadmin@<HOST_IP>:/tmp/ssh_host_ed25519_key
-ssh homelabadmin@<HOST_IP> "sudo mv /tmp/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key && sudo chmod 600 /etc/ssh/ssh_host_ed25519_key && sudo systemctl restart sshd"
-```
-
-3. Commit secrets and trigger a nixos-rebuild deployment:
-
-```bash
-git add secrets/
-git commit -m "chore: update secrets and host keys"
-
-nix run nixpkgs#nixos-rebuild -- switch \
-  --flake .#<hostname> \
-  --target-host homelabadmin@<HOST_IP> \
-  --use-remote-sudo
 ```
 
 ## Provisioning real hardware (Alternative via `nixos-anywhere`)
@@ -235,7 +182,7 @@ automatically, once, on the first real boot — it collects the host's
 SSH key, ZFS pool status, and disk info into
 `~homelabadmin/first-boot-info.tar.gz`, and writes a `NEXT_STEPS.md`
 right there with this specific host's real values already filled in
-(the exact `ssh-to-age`/`ragenix` commands to extend secrets trust, and
+(the host-key and `agenix` steps to extend secrets trust, and
 the `git` commands to commit its hardware report). SSH in and start
 there — no need to reconstruct these steps from memory.
 
@@ -267,42 +214,35 @@ sudo zfs snapshot zroot/root@blank
 ## CI/CD
 
 Two jobs in `.gitlab-ci.yml`, same stage, run in parallel:
-- **`build-config`** — `nix build .#vm-test`. Fast, no KVM needed.
-- **`disko-boot-test`** — runs `test-disko.sh` against every host in
-  `flake.nix`'s `hosts` attrset automatically (via the `hostNames` flake
-  output) — adding a host needs no CI file changes.
+- **`build-config`** runs `make check`, including flake evaluation and a
+  check that each configured NixOS hostname matches its flake host key, then
+  builds `.#vm-test`.
+- **`disko-boot-test`** runs `make disko HOST=<name>` for each configured
+  host. It checks the synthetic ext4 image, not the host's actual ZFS
+  layout, and is `allow_failure` because its image builder may require
+  `/dev/kvm`, which shared runners may not provide.
 
-**Known limitation:** `disko-boot-test` is currently marked
-`allow_failure: true`. disko's image-building step needs an internal
-builder VM requiring `/dev/kvm`, which standard GitLab shared runners
-don't expose — a longstanding nixpkgs limitation, not specific to this
-repo. Until a self-hosted runner with KVM passthrough exists, verify
-this locally (`./scripts/test-disko.sh <host>` or `./scripts/test-suite.sh`)
-before merging, rather than trusting this job's CI result alone.
 
-## Local branch snapshot: host/updatenames (unpublished)
+## Kubernetes storage-node preparation
 
-Recent local work on branch `host/updatenames` (not yet pushed to `origin/main`):
+This repository configures the NixOS hosts for the K3s cluster; the
+deployment repository manages Kubernetes workloads. The K3s module enables
+Open-iSCSI, loads the `iscsi_tcp` kernel module, and installs NFS client and
+disk-inspection utilities. The impermanence configuration persists
+`/var/lib`, which includes Longhorn's default `/var/lib/longhorn` data
+directory. This path is on the persistent ZFS dataset, but it is not a
+dedicated Longhorn disk and does not by itself provide disk-failure
+protection or backups.
 
-- Backup branch created: `backup/host-updatenames-20260815-131626` (points at previous local state)
+Before installing Longhorn, select a Longhorn release and verify its
+Kubernetes/K3s compatibility, kernel and mount-propagation requirements,
+and node-to-node firewall ports against that release's documentation.
+Dedicated data-disk provisioning, firewall changes, StorageClasses, and
+volume migration are intentionally not configured here.
 
-- Commits on this branch not present in `origin/main` (newest first):
+## Branch and node upgrades
 
-  - `fd5a390` — docs(readme, changelog): record local branch snapshot and pending changelog temp file
-    - Files changed: `README.md`, `CHANGELOG.md.tmp`
-    - Notes: Captures working-tree edits and a temporary changelog file before further history operations.
-
-  - `7afdccb` — chore: apply local uncommitted changes on host/updatenames
-    - Files changed (high level): `Makefile`, `core.67584` (binary), `flake.nix`,
-      `modules/core/common.nix`, `modules/core/impermanence.nix`,
-      `modules/services/clustercreds.nix`, `scripts/test-disko.sh`,
-      `scripts/test-suite.sh`, `scripts/test-vm.sh`, and `secrets/*` entries.
-    - Notes: Consolidated a set of local changes across infra modules, tests, and secrets.
-
-  - `ebfe03c` — fix(disko-test): updated the test script to use port 22 for deployed VMs and added gtk to help with local testing
-    - Files changed: `scripts/test-disko.sh`
-    - Notes: Adjusted the test harness for real-VM (port 22) SSH testing and added GTK helpers for local GUI debugging.
-
-Notes:
-- A safety backup branch (`backup/host-updatenames-20260815-131626`) was created before recording working-tree changes.
-- If you want commit messages split or polished, I can create additional commits and perform a non-destructive reword (this may require a force-push to update remote history).
+The NixOS automatic-upgrade configuration explicitly reads this repository's
+`staging` ref and selects the configuration named for the node hostname.
+Keep changes and validation on `staging`; choose a separate production
+promotion process before changing the ref used by deployed nodes.

@@ -18,5 +18,4 @@ secrets/*.decrypted
 logs/
 *.qcow2
 *.raw
-flake.lock
 .vscode

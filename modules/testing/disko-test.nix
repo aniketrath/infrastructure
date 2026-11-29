@@ -62,8 +62,8 @@
   boot.kernelParams = [ "console=ttyS0,115200n8" "console=tty1" "boot.shell_on_fail" ];
   # Throwaway keypair committed alongside this file (see
   # disko-test-ssh-key[.pub]) — trusted in ADDITION to whatever real key
-  # modules/common.nix already grants homelabadmin, so scripts/test-disko.sh
-  # can SSH in and run `systemctl is-system-running --wait` to verify boot,
+  # modules/common.nix already grants homelabadmin, so the Makefile's `disko`
+  # target can SSH in and run `systemctl is-system-running --wait` to verify boot,
   # both locally and in CI (which has no access to anyone's real private
   # key). Only ever unlocks this disposable, self-destructing test image —
   # never a real host.

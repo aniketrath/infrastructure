@@ -34,7 +34,15 @@
       enable = true;
       name = "iqn.2020-08.org.linux-iscsi.${config.networking.hostName}";
     };
-    environment.systemPackages = with pkgs; [ nfs-utils ];
+    # Longhorn's block-volume engine needs the host iSCSI initiator and tools.
+    boot.kernelModules = [ "iscsi_tcp" ];
+    environment.systemPackages = with pkgs; [
+      nfs-utils
+      util-linux
+      gawk
+      gnugrep
+      curl
+    ];
 
     services.k3s = lib.mkMerge [
       {

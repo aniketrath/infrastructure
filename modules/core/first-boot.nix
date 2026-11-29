@@ -50,10 +50,8 @@
         printf '%s\n\n' "## 1. Extend secrets trust to this machine"
         printf '%s\n\n' "Its SSH host key (also in ssh_host_ed25519_key.pub in this tarball):"
         printf '    %s\n\n' "$HOST_KEY"
-        printf '%s\n\n' "On your laptop:"
-        printf '    echo '"'"'%s'"'"' | ssh-to-age\n\n' "$HOST_KEY"
-        printf '%s\n\n' "Paste the resulting age1... key into secrets/secrets.nix as a new entry, then re-encrypt:"
-        printf '    cd secrets && nix run nixpkgs#ragenix -- --rekey -i ~/.ssh/id_ed25519 && cd ..\n\n'
+        printf '%s\n\n' "On your laptop, add this host public key to secrets/secrets.nix using the repository's existing recipient format, then rekey:"
+        printf '    cd secrets && RULES=./secrets.nix nix run github:ryantm/agenix -- --rekey && cd ..\n\n'
         printf '%s\n\n' "## 2. Commit hosts/''${HOSTNAME_VAL}/facter.json"
         printf '%s\n\n' "Already generated on your laptop by provision-host.sh — just needs committing:"
         printf '    git add hosts/%s/facter.json secrets/secrets.nix secrets/usercreds_homelabadmin.age\n' "$HOSTNAME_VAL"

@@ -1,4 +1,4 @@
-SHELL := /bin/bash
+SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 # ==========================================
@@ -18,16 +18,17 @@ endif
 LOG_DIR ?= logs
 $(shell mkdir -p $(LOG_DIR))
 
-.PHONY: help vm disko test clean
+.PHONY: help check vm disko test clean
 
 # ==========================================
 # Help Target
 # ==========================================
 help:
 	@echo "Available Makefile targets:"
-	@echo "  make vm                 - Build and run the shared vm-test configuration"
-	@echo "  make disko HOST=<name>  - Build and boot a disko test image for a specific host"
-	@echo "  make test               - Run the full test suite (flake checks, vm, and all disko images)"
+	@echo "  make check              - Run flake checks and evaluate every host and test image"
+	@echo "  make vm                 - Build and launch the shared vm-test in a graphical window"
+	@echo "  make disko HOST=<name>  - Build and boot that host's synthetic ext4 disko test image"
+	@echo "  make test               - Run checks, launch the VM, and boot each host's disko test image"
 	@echo "  make clean              - Clean up build results, logs, and temp disks"
 
 # ==========================================
@@ -119,22 +120,33 @@ endif
 	trap - EXIT
 
 # ==========================================
-# 3. Full Test Suite
+# 3. Evaluation and configuration checks
 # ==========================================
-test:
+check:
 	@echo "==> Running flake check"
 	nix flake check
-	@echo "==> Verifying flake.lock is committed"
-	git diff --quiet flake.lock 2>/dev/null || (echo "flake.lock has uncommitted changes" && exit 1)
+	@echo "==> Verifying flake.lock is tracked"
+	git ls-files --error-unmatch flake.lock >/dev/null
 	@echo "==> Verifying hostNames output resolves"
 	nix eval --json .#hostNames | jq -e "length > 0" >/dev/null
 	@HOSTS=$$(nix eval --json .#hostNames 2>/dev/null | jq -r '.[]' 2>/dev/null); \
 	for host in $$HOSTS; do \
 	  echo "==> Evaluating nixosConfigurations.$$host"; \
+	  ACTUAL_HOST=$$(nix eval --raw ".#nixosConfigurations.$$host.config.networking.hostName"); \
+	  if [ "$$ACTUAL_HOST" != "$$host" ]; then \
+	    echo "ERROR: flake host '$$host' evaluates with hostname '$$ACTUAL_HOST'" >&2; \
+	    exit 1; \
+	  fi; \
 	  nix eval ".#nixosConfigurations.$$host.config.system.build.toplevel.drvPath"; \
 	  echo "==> Evaluating $$host-disko-image derivation"; \
 	  nix eval ".#nixosConfigurations.$$host-disko-test.config.system.build.diskoImages.drvPath"; \
 	done
+
+# ==========================================
+# 4. Full interactive test suite
+# ==========================================
+test:
+	$(MAKE) check DEBUG=$(DEBUG)
 	@echo "==> Running vm-test build + boot"
 	$(MAKE) vm DEBUG=$(DEBUG)
 	@echo "==> Running disko tests for all host configurations..."

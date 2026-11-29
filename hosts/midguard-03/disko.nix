@@ -1,5 +1,5 @@
 {
-  networking.hostName = "midguard-02";
+  networking.hostName = "midguard-03";
   networking.domain = "homelab";
   networking.hostId = "69658820";
 

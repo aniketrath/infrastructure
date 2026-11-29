@@ -15,7 +15,7 @@ build-config:
     - |
       echo "experimental-features = nix-command flakes" \
         >> ~/.config/nix/nix.conf
-    - nix profile install nixpkgs#bash nixpkgs#gnumake nixpkgs#jq
+    - nix profile install nixpkgs#gnumake nixpkgs#jq
   script:
     - make check
     - nix build .#vm-test
@@ -45,7 +45,7 @@ disko-boot-test:
         >> ~/.config/nix/nix.conf
     - |
       nix profile install \
-        nixpkgs#bash nixpkgs#gnumake nixpkgs#qemu \
+        nixpkgs#gnumake nixpkgs#qemu \
         nixpkgs#jq nixpkgs#openssh
   script:
     - |
